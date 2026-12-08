@@ -1,0 +1,40 @@
+{
+  "title": "32 位回绕样例：序列号越过 2^32 边界 + 漏收续排",
+  "zone": "corp.lab",
+  "record": "vpn",
+  "target_answer": "10.10.8.8",
+  "stale_answer": "10.0.0.66",
+  "quota": { "max_publishes": 2, "max_repulls": 1 },
+  "primary": {
+    "id": "primary",
+    "name": "主站 ns1（备份恢复）",
+    "address": "10.10.0.1:53",
+    "serial": 4294967290
+  },
+  "slaves": [
+    {
+      "id": "s1",
+      "name": "从站 ns2（边界附近）",
+      "address": "10.10.0.2:53",
+      "serial": 4294967293,
+      "answer": "10.0.0.66",
+      "enabled": true
+    },
+    {
+      "id": "s2",
+      "name": "从站 ns3（小序列号滞后）",
+      "address": "10.10.0.3:53",
+      "serial": 100,
+      "answer": "10.0.0.66",
+      "enabled": true
+    },
+    {
+      "id": "s3",
+      "name": "从站 ns4（边界顶端）",
+      "address": "10.10.0.4:53",
+      "serial": 4294967295,
+      "answer": "10.0.0.66",
+      "enabled": true
+    }
+  ]
+}

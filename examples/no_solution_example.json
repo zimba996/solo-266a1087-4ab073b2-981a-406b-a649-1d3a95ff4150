@@ -1,0 +1,24 @@
+{
+  "title": "无解样例：回绕窗口冲突 + 额度不足",
+  "zone": "lab.example",
+  "record": "db",
+  "target_answer": "172.16.0.10",
+  "stale_answer": "172.16.0.99",
+  "quota": { "max_publishes": 1, "max_repulls": 0 },
+  "primary": {
+    "id": "primary",
+    "name": "主站 ns1",
+    "address": "172.16.0.1:53",
+    "serial": 0
+  },
+  "slaves": [
+    {
+      "id": "s1",
+      "name": "从站 ns2（半环对侧）",
+      "address": "172.16.0.2:53",
+      "serial": 2147483648,
+      "answer": "172.16.0.99",
+      "enabled": true
+    }
+  ]
+}

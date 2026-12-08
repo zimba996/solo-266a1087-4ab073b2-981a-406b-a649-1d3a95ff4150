@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DNS 主站恢复 · 单区 A 记录修复演练</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>
+      </span>
+      <div>
+        <h1>内网 DNS 主站恢复 · 修复演练台</h1>
+        <p class="subtitle">单区 · 单条 A 记录 · 主站 + 最多 3 台从站 · 32 位回绕比较（RFC 1982）</p>
+      </div>
+    </div>
+    <span class="sim-badge">本地模拟演练 · 不发送真实 DNS / NOTIFY / AXFR 报文</span>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- ① 参数录入 -->
+  <section class="card" id="setup-card">
+    <div class="card-head">
+      <h2><span class="step-no">1</span>录入演练参数</h2>
+      <div class="preset-bar">
+        <button type="button" class="btn btn-ghost btn-sm" data-preset="wrap">载入 32 位回绕样例</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-preset="no-solution">载入无解样例</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-preset="default">恢复默认表单</button>
+      </div>
+    </div>
+    <p class="hint">
+      场景：内网域名主 DNS 从备份恢复后，主站已返回<strong>恢复后的正确地址</strong>，
+      部分从站仍返回<strong>旧地址</strong>。请录入各站地址（DNS 服务器标识）与 SOA 序列号；
+      每次普通发布由主站改号并通知从站，从站按回绕规则认可新号后才换区。
+    </p>
+    <form id="setup-form" novalidate>
+      <fieldset class="grid grid-4">
+        <label class="field">
+          <span>区名 zone</span>
+          <input name="zone" type="text" value="intranet.lab" required>
+        </label>
+        <label class="field">
+          <span>A 记录名</span>
+          <input name="record" type="text" value="app" required>
+        </label>
+        <label class="field">
+          <span>主站当前应答（正确地址）</span>
+          <input name="target_answer" type="text" value="10.20.0.10" placeholder="例如 10.20.0.10" required>
+        </label>
+        <label class="field">
+          <span>旧地址（仅供对照）</span>
+          <input name="stale_answer" type="text" value="10.0.0.99" placeholder="例如 10.0.0.99">
+        </label>
+      </fieldset>
+
+      <fieldset class="grid grid-2 quota-fields">
+        <label class="field">
+          <span>值班员设定额度 · 普通发布轮数（硬上限 2）</span>
+          <input name="max_publishes" type="number" min="0" max="2" step="1" value="2">
+        </label>
+        <label class="field">
+          <span>值班员设定额度 · 整区重拉次数（硬上限 1）</span>
+          <input name="max_repulls" type="number" min="0" max="1" step="1" value="1">
+        </label>
+      </fieldset>
+
+      <div class="station-form primary-form">
+        <h3>主站</h3>
+        <div class="grid grid-3">
+          <label class="field"><span>名称</span><input name="p_name" type="text" value="主站 ns1（备份恢复）"></label>
+          <label class="field"><span>站点地址（DNS 服务器）</span><input name="p_address" type="text" value="10.20.0.1:53"></label>
+          <label class="field"><span>SOA 序列号（0..4294967295）</span><input name="p_serial" type="text" inputmode="numeric" value="2026120801"></label>
+        </div>
+      </div>
+
+      <div id="slave-forms" class="slave-forms"></div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary btn-lg" id="btn-create">创建演练会话并生成续排方案</button>
+      </div>
+      <div id="setup-error" class="banner banner-error" hidden></div>
+    </form>
+  </section>
+
+  <!-- ② 态势 -->
+  <section id="dashboard" hidden>
+    <div id="goal-banner"></div>
+
+    <section class="card">
+      <div class="card-head">
+        <h2><span class="step-no">2</span>当前态势：各站序列号与应答地址</h2>
+        <span class="mono faint" id="session-id"></span>
+      </div>
+      <div id="quota-meter" class="quota-meter"></div>
+      <div class="table-wrap">
+        <table class="station-table">
+          <thead>
+            <tr>
+              <th>角色 / 站点</th>
+              <th>站点地址</th>
+              <th>SOA 序列号</th>
+              <th>当前 A 应答</th>
+              <th>状态</th>
+              <th>最近一步</th>
+            </tr>
+          </thead>
+          <tbody id="stations-tbody"></tbody>
+        </table>
+      </div>
+      <p class="hint" id="wrap-rule-hint">
+        回绕判定：Δ = (新序列号 − 旧序列号) mod 2³²，仅当 1 ≤ Δ ≤ 2³¹−1（2147483647）时视为前进。
+        例：4294967290 → 5 的 Δ=11（越过 0 回绕）；0 → 2147483648 的 Δ=2147483648，非法。
+      </p>
+    </section>
+
+    <!-- ③ 续排方案 -->
+    <section class="card" id="plan-card">
+      <div class="card-head">
+        <h2><span class="step-no">3</span>续排方案（按实况与剩余额度）</h2>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-replan">重新规划</button>
+      </div>
+      <div id="plan-body"></div>
+    </section>
+
+    <!-- ④ 执行操作 -->
+    <section class="card">
+      <div class="card-head">
+        <h2><span class="step-no">4</span>逐步执行（可模拟从站漏收通知）</h2>
+      </div>
+      <div class="ops-grid">
+        <div class="op-panel">
+          <h3>普通发布：改主站序列号并发 NOTIFY</h3>
+          <label class="field">
+            <span>本轮新序列号</span>
+            <input id="pub-serial" type="text" inputmode="numeric" placeholder="例如 101">
+          </label>
+          <div id="pub-hint" class="serial-hint"></div>
+          <div class="miss-title">勾选“模拟漏收”的从站（不勾选 = 通知送达）：</div>
+          <div id="miss-list" class="miss-list"></div>
+          <div id="pub-preview" class="pub-preview"></div>
+          <div class="op-actions">
+            <button type="button" class="btn btn-primary" id="btn-publish">执行普通发布</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-suggest-serial">采用建议序列号</button>
+          </div>
+          <div id="pub-error" class="banner banner-error" hidden></div>
+        </div>
+
+        <div class="op-panel">
+          <h3>整区重拉：指定一台从站 AXFR 主站当前区</h3>
+          <label class="field">
+            <span>选择要整区重拉的从站</span>
+            <select id="repull-slave"></select>
+          </label>
+          <p class="hint">整区重拉<strong>直接采用主站当前区</strong>（序列号与应答都对齐主站），不做回绕比较；
+            额度最多 1 次，是漏收/拒收后的兜底手段。</p>
+          <div class="op-actions">
+            <button type="button" class="btn btn-warn" id="btn-repull">执行整区重拉</button>
+          </div>
+          <div id="repull-error" class="banner banner-error" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ⑤ 步骤指引与统计 -->
+    <section class="card">
+      <div class="card-head">
+        <h2><span class="step-no">5</span>修复步骤指引与操作统计</h2>
+      </div>
+      <ol class="runbook">
+        <li>核对主站备份恢复后的区内容：目标 A 记录应返回正确地址 <code id="rb-target"></code>。</li>
+        <li>值班员设定额度（普通发布 ≤ 2 轮、整区重拉 ≤ 1 次），录入各站地址与 SOA 序列号。</li>
+        <li>执行<strong>普通发布</strong>：主站把序列号改为回绕窗口内的新号并发出 NOTIFY。</li>
+        <li>从站收到通知后，用“主站新号 vs 本机旧号”做 32 位回绕比较；认可才传送区并切换应答。</li>
+        <li>对<strong>漏收通知</strong>的从站：可在剩余发布额度内再发一轮（页面勾选漏收可演练该情形），
+          或对该从站使用一次<strong>整区重拉</strong>直接对齐主站。</li>
+        <li>逐站核对序列号与应答地址，直到所有从站均返回 <code id="rb-target-2"></code>；
+          若额度内无解，页面会列出仍返回旧地址的从站并保留其当前应答。</li>
+      </ol>
+      <div id="counts-panel" class="counts-panel"></div>
+      <div class="dashboard-actions">
+        <button type="button" class="btn btn-ghost" id="btn-copy-summary">复制结论摘要</button>
+        <button type="button" class="btn btn-ghost" id="btn-new-session">修改参数 / 新建会话</button>
+      </div>
+    </section>
+
+    <!-- ⑥ 时间线 -->
+    <section class="card">
+      <div class="card-head">
+        <h2><span class="step-no">6</span>执行记录（每步各站序列号与应答）</h2>
+      </div>
+      <ol id="history-list" class="timeline"></ol>
+    </section>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="container">
+    <span>DNS 修复演练台 · 仅用于教学/演练的本地模拟 · Flask + Docker Compose</span>
+    <span class="mono">wrap mod 2³² · window 1..2³¹−1</span>
+  </div>
+</footer>
+
+<div id="toast" class="toast" hidden></div>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
